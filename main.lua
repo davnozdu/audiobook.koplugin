@@ -33,6 +33,7 @@ end
 local Device, UIManager, InfoMessage, T, Time
 local BtMediaControl, MenuBuilder, Utils, Updater
 local MyTTSBridge -- MyTTS «Умная книга» (mytts.lua)
+local SleepRecovery -- Watch / Smart Pause sleep recovery (sleeprecovery.lua)
 local PLUGIN_PATH
 
 --- Plugin debug.log (included in bug reports). No book text. Never throws.
@@ -108,6 +109,8 @@ function Audiobook:init()
         Utils = try_dofile(_utils_dir .. "utils.lua")
         MyTTSBridge = try_dofile(_utils_dir .. "mytts.lua")
         self._mytts = MyTTSBridge
+        SleepRecovery = try_dofile(_utils_dir .. "sleeprecovery.lua")
+        self._sleep_recovery = SleepRecovery
         -- Persistent debug ring for Android/Boox (included in bug reports).
         local DebugLog = try_dofile(_utils_dir .. "debuglog.lua")
         if DebugLog and DebugLog.init then
@@ -435,6 +438,14 @@ function Audiobook:onDispatcherRegisterActions()
                 reader = true,
             })
         end
+        if SleepRecovery then
+            Dispatcher:registerAction("audiobook_sleep_recovery", {
+                category = "none",
+                event = "AudiobookSleepRecovery",
+                title = "MyTTS: Я уснул (по часам)",
+                reader = true,
+            })
+        end
     end
 end
 
@@ -455,6 +466,12 @@ function Audiobook:showMyTTSDialog()
         if #row == 2 then table.insert(rows, row); row = {} end
     end
     if #row > 0 then table.insert(rows, row) end
+    if SleepRecovery then
+        table.insert(rows, {{ text = "Я уснул (по часам)…", callback = function()
+            UIManager:close(dialog)
+            self:onAudiobookSleepRecovery()
+        end }})
+    end
     -- «Спросить о книге»: only when it is on in MyTTS («Умная книга» → «Вопросы о книге»).
     local st = MyTTSBridge.call and MyTTSBridge.call("state")
     if st and st.questions == 1 then
@@ -471,6 +488,11 @@ end
 
 function Audiobook:onAudiobookMyTTSDialog()
     return self:showMyTTSDialog()
+end
+
+function Audiobook:onAudiobookSleepRecovery()
+    if SleepRecovery then SleepRecovery.openManual(self) end
+    return true
 end
 
 function Audiobook:onAudiobookMyTTS(kind)
@@ -492,6 +514,16 @@ function Audiobook:_myttsMenu()
             callback = function(touchmenu_instance)
                 if touchmenu_instance then touchmenu_instance:closeMenu() end
                 self:onAudiobookMyTTS(kind[1])
+            end,
+        })
+    end
+    if SleepRecovery then
+        table.insert(items, {
+            text = "Я уснул (по часам)…",
+            enabled_func = function() return (self.ui and self.ui.document) and true or false end,
+            callback = function(touchmenu_instance)
+                if touchmenu_instance then touchmenu_instance:closeMenu() end
+                self:onAudiobookSleepRecovery()
             end,
         })
     end
@@ -888,6 +920,25 @@ function Audiobook:addToMainMenu(menu_items)
                                     self:_showCustomSleepTimerDialog(touchmenu_instance)
                                 end,
                             },
+                            {
+                                text = "Вернуться к месту сна (по часам)…",
+                                enabled_func = function()
+                                    return (SleepRecovery ~= nil and self.ui and self.ui.document) and true or false
+                                end,
+                                callback = function(touchmenu_instance)
+                                    if touchmenu_instance then touchmenu_instance:closeMenu() end
+                                    self:onAudiobookSleepRecovery()
+                                end,
+                            },
+                            {
+                                text = "Предлагать возврат после сна (часы)",
+                                checked_func = function()
+                                    return self:getSetting("sleep_watch_recovery", true)
+                                end,
+                                callback = function()
+                                    self:toggleSetting("sleep_watch_recovery", true)
+                                end,
+                            },
                         },
                         help_text = _("Automatically pause playback after the selected time. Useful for listening before sleep."),
                     },
@@ -1084,6 +1135,12 @@ end
 
 function Audiobook:startReadAlong(text, start_pos, anchor_xp)
     if not self._init_ok then self:_showInitError(); return end
+    if MyTTSBridge and MyTTSBridge.sleepActivity then pcall(MyTTSBridge.sleepActivity, true) end
+    -- Watch / Smart Pause sleep recovery: if the listener fell asleep during the previous session,
+    -- offer returning to where sleep began or a short Smart Book recap before resuming.
+    if SleepRecovery and not anchor_xp and SleepRecovery.checkOnStart(self, function()
+        self:startReadAlong(text, start_pos, anchor_xp)
+    end) then return end
     -- After a break (MyTTS fork, «recap_after_break», off by default; «recap_break_days», 5): «Ранее в книге» first, then
     -- this start goes on by itself.  A book MyTTS does not know just starts.
     if self:_recapAfterBreak(function() self:startReadAlong(text, start_pos, anchor_xp) end) then return end
@@ -3013,6 +3070,7 @@ end
 
 function Audiobook:resumeReadAlong()
     if not self._init_ok then return end
+    if MyTTSBridge and MyTTSBridge.sleepActivity then pcall(MyTTSBridge.sleepActivity, true) end
     -- Resume media playback if active
     if self.media_sync and self.media_sync.state == "paused" then
         pcall(function() self:_ensureBtMediaControl() end)
@@ -4069,6 +4127,7 @@ function Audiobook:onCloseDocument()
         pcall(function() self.media_sync:_persistLockedOverlayMargin() end)
     end
     self:stopReadAlong({ drop_chrome = true })
+    if SleepRecovery then pcall(SleepRecovery.resetBookCache, self) end
     self._audiobook_chrome_margins_applied = false
 end
 
@@ -4078,6 +4137,7 @@ function Audiobook:onCloseWidget()
     logger.warn("Audiobook: onCloseWidget event received")
     if self._auto_return_fn then UIManager:unschedule(self._auto_return_fn); self._auto_return_fn = nil end
     self:stopReadAlong({ drop_chrome = true })
+    if SleepRecovery then pcall(SleepRecovery.resetBookCache, self) end
     self._audiobook_chrome_margins_applied = false
     -- KOReader closes: let the TTS engine go (a new book binds again).
     if self.tts_engine and self.tts_engine.shutdown then pcall(function() self.tts_engine:shutdown() end) end

@@ -149,7 +149,7 @@ function MyTTS.call(method, arg)
             local get_string = env[0].GetMethodID(env, bundle_class, "getString", "(Ljava/lang/String;)Ljava/lang/String;")
             local get_int = env[0].GetMethodID(env, bundle_class, "getInt", "(Ljava/lang/String;)I")
             result = {}
-            for _i, key in ipairs({ "title", "book", "stage", "text", "error" }) do
+            for _i, key in ipairs({ "title", "book", "stage", "text", "error", "json" }) do
                 local value = env[0].CallObjectMethod(env, bundle, get_string, jstr(key))
                 if value ~= nil and tonumber(ffi.cast("intptr_t", value)) ~= 0 then
                     local chars = env[0].GetStringUTFChars(env, value, nil)
@@ -470,19 +470,59 @@ function MyTTS.showWindow(plugin, label, on_done, wait_polls)
     UIManager:scheduleIn(1, function() refresh(false) end)
 end
 
+--- Queries Skaz's Health Connect / Smart Pause status (returns decoded Lua table or nil).
+function MyTTS.sleepStatus(refresh, from_ms, to_ms)
+    local ok_j, json = pcall(require, "json")
+    local arg = refresh and "refresh" or ""
+    if ok_j and json and json.encode and (from_ms or to_ms) then
+        arg = json.encode({ refresh = refresh and true or false, from = from_ms or 0, to = to_ms or 0 })
+    end
+    local res = MyTTS.call("sleep_status", arg)
+    if not (res and res.json and res.json ~= "") then return nil end
+    if not (ok_j and json and json.decode) then return nil end
+    local ok_d, decoded = pcall(json.decode, res.json)
+    return ok_d and type(decoded) == "table" and decoded or nil
+end
+
+--- Reports user interaction in KOReader to Skaz so Smart Pause resets (throttled to 25 s).
+function MyTTS.sleepActivity(force)
+    local now = os.time()
+    if not force and MyTTS._sleep_act_t and (now - MyTTS._sleep_act_t) < 25 then return false end
+    MyTTS._sleep_act_t = now
+    return MyTTS.call("sleep_activity", "") ~= nil
+end
+
+--- Marks a watch sleep session timestamp (ms) as acknowledged in Skaz.
+function MyTTS.sleepAck(sleep_ms)
+    if not sleep_ms or sleep_ms <= 0 then return false end
+    return MyTTS.call("sleep_ack", tostring(math.floor(sleep_ms))) ~= nil
+end
+
 --- A retelling: the plugin's own reading pauses first (MyTTS reads the retelling with the same engine), then KOReader
 --- shows its window with the text and the controls.
 function MyTTS.recap(plugin, kind, on_done)
+    return MyTTS.recapRange(plugin, kind, nil, on_done)
+end
+
+--- Retelling with optional [from_text] (used by «MISSED» to summarize only what played while asleep).
+function MyTTS.recapRange(plugin, kind, from_text, on_done)
     if plugin.pauseReadAlong then pcall(plugin.pauseReadAlong, plugin) end
     local extras = MyTTS.extras(plugin, kind)
     if not extras.text then
         logger.warn("MyTTS: no page text for the retelling")
         return false
     end
+    if type(from_text) == "string" and from_text ~= "" then
+        extras.from_text = jniText(from_text, MyTTS.MAX_TEXT)
+    end
     extras.window = "1"
     if not MyTTS.send(extras) then return false end
     local label = kind
-    for _i, k in ipairs(MyTTS.KINDS) do if k[1] == kind then label = k[2] end end
+    if kind == "BEFORE_SLEEP" then label = "Перед сном"
+    elseif kind == "MISSED" then label = "Что пропустил во сне"
+    else
+        for _i, k in ipairs(MyTTS.KINDS) do if k[1] == kind then label = k[2] end end
+    end
     local UIManager = require("ui/uimanager")
     -- After MyTTS's invisible step has finished and KOReader is in front again.
     MyTTS._recap_seen = nil

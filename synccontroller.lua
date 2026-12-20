@@ -173,6 +173,7 @@ function SyncController:pause(auto)
     if not auto then self._user_paused = true end
     if self.tts_engine then self.tts_engine:pause() end
     self:_ttsMarkPause()
+    if self.plugin and self.plugin._sleep_recovery then pcall(self.plugin._sleep_recovery.flush, self.plugin) end
     self:_publishPlaying(false)
     if self.playback_bar then self.playback_bar:updatePlayState(false) end
     self:_applyBarVisibility()
@@ -214,6 +215,7 @@ function SyncController:stop(opts)
     self.current_sentence = nil
     self._user_paused = false
     self:_ttsMarkPause()
+    if self.plugin and self.plugin._sleep_recovery then pcall(self.plugin._sleep_recovery.flush, self.plugin) end
     if opts and opts.hide_bar then
         pcall(function() self:hidePlaybackBar() end)
     elseif self.playback_bar then
@@ -461,6 +463,7 @@ function SyncController:_onStart(it)
     end
     local MyTTS = self.plugin and self.plugin._mytts
     if MyTTS then pcall(MyTTS.ahead, self.plugin) end
+    if self.plugin and self.plugin._sleep_recovery then pcall(self.plugin._sleep_recovery.notePosition, self.plugin, s) end
 end
 
 function SyncController:_onDone(it)
