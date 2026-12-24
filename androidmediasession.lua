@@ -388,7 +388,7 @@ function AndroidMediaSession:_handle(cmd)
             elseif not self._noisy_paused then
                 -- Resume after transient interruptions (e.g. Gemini reading a notification) even when
                 -- deprecated isBluetoothA2dpOn()/isWiredHeadsetOn() return false on Android 16 / BLE / USB-C.
-                pcall(function() p:onMediaPlay() end)
+                pcall(function() p:onMediaPlay(true) end)
                 if p._afterInterruptionResume then
                     pcall(function() p:_afterInterruptionResume() end)
                 end

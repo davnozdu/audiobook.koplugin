@@ -1135,12 +1135,13 @@ end
 
 function Audiobook:startReadAlong(text, start_pos, anchor_xp)
     if not self._init_ok then self:_showInitError(); return end
-    if MyTTSBridge and MyTTSBridge.sleepActivity then pcall(MyTTSBridge.sleepActivity, true) end
     -- Watch / Smart Pause sleep recovery: if the listener fell asleep during the previous session,
     -- offer returning to where sleep began or a short Smart Book recap before resuming.
     if SleepRecovery and not anchor_xp and SleepRecovery.checkOnStart(self, function()
         self:startReadAlong(text, start_pos, anchor_xp)
     end) then return end
+    -- Only now: this activity would hide the last one before the listener fell asleep.
+    if MyTTSBridge and MyTTSBridge.sleepActivity then pcall(MyTTSBridge.sleepActivity, true) end
     -- After a break (MyTTS fork, «recap_after_break», off by default; «recap_break_days», 5): «Ранее в книге» first, then
     -- this start goes on by itself.  A book MyTTS does not know just starts.
     if self:_recapAfterBreak(function() self:startReadAlong(text, start_pos, anchor_xp) end) then return end
@@ -3068,8 +3069,14 @@ function Audiobook:pauseReadAlong()
     end
 end
 
-function Audiobook:resumeReadAlong()
+--- [auto]: goes on by itself after a call or a notification — nobody is asked anything.
+function Audiobook:resumeReadAlong(auto)
     if not self._init_ok then return end
+    -- Paused by Smart Pause in the night and resumed in the morning: the same question as on a fresh start.
+    local sc = self.sync_controller
+    if not auto and SleepRecovery and sc and sc.isPaused and sc:isPaused()
+            and not (self.media_sync and self.media_sync.state == "paused")
+            and SleepRecovery.checkOnStart(self, function() self:resumeReadAlong() end) then return end
     if MyTTSBridge and MyTTSBridge.sleepActivity then pcall(MyTTSBridge.sleepActivity, true) end
     -- Resume media playback if active
     if self.media_sync and self.media_sync.state == "paused" then
@@ -3253,9 +3260,9 @@ function Audiobook:onMediaPlayPause()
     return true
 end
 
-function Audiobook:onMediaPlay()
+function Audiobook:onMediaPlay(auto)
     if not self._init_ok then return true end
-    self:resumeReadAlong()
+    self:resumeReadAlong(auto == true)
     return true
 end
 
@@ -3366,7 +3373,7 @@ function Audiobook:announceChapterLeft()
         if not (self.ui and self.ui.document) then return end
         if not atts:engineSpeak(text) then
             UIManager:show(InfoMessage:new{ text = text, timeout = 4 })
-            if was_playing then self:resumeReadAlong() end
+            if was_playing then self:resumeReadAlong(true) end
             return
         end
         local waited = 0
@@ -3376,7 +3383,7 @@ function Audiobook:announceChapterLeft()
             if waited < 1.2 or (atts:engineSpeaking() and waited < 20) then
                 UIManager:scheduleIn(0.4, check)
             elseif was_playing then
-                self:resumeReadAlong()
+                self:resumeReadAlong(true)
             end
         end
         UIManager:scheduleIn(0.4, check)

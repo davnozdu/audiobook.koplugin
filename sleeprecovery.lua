@@ -18,6 +18,8 @@ local SleepRecovery = {
     SESSION_GAP_S = 45 * 60,
     MAX_TRAIL = 120,
     MIN_BREAK_FOR_PROMPT_S = 15 * 60,
+    LOOKBACK_S = 36 * 3600,
+    READ_ON_LIMIT_S = 30 * 60,
 }
 
 local function formatTime(ts)
@@ -125,6 +127,22 @@ function SleepRecovery.lastSession(trail)
     local out = {}
     for i = start_idx, #trail do
         table.insert(out, trail[i])
+    end
+    return out
+end
+
+--- The sessions a night is looked for in, the latest first: the one before still counts while little has been read
+--- since (some sentences in the morning before «Я уснул» was opened).
+function SleepRecovery.recentSessions(trail)
+    local last = SleepRecovery.lastSession(trail)
+    if #last == 0 then return {} end
+    local out = { last }
+    local rest = {}
+    for i = 1, #trail - #last do rest[i] = trail[i] end
+    local before = SleepRecovery.lastSession(rest)
+    if #before > 0 and last[#last].t - last[1].t <= SleepRecovery.READ_ON_LIMIT_S
+            and last[#last].t - before[#before].t <= SleepRecovery.LOOKBACK_S then
+        out[2] = before
     end
     return out
 end
@@ -334,9 +352,9 @@ function SleepRecovery.showEntryActions(plugin, opts)
                 doneAck()
                 SleepRecovery.jumpTo(plugin, entry)
                 UIManager:scheduleIn(0.3, function()
-                    if MyTTS and MyTTS.recap then
-                        MyTTS.recap(plugin, "BEFORE_SLEEP", function() resumeReading(plugin, entry) end)
-                    else
+                    -- No recap possible (no text on the page, Skaz not answering): reading goes on all the same.
+                    if not (MyTTS and MyTTS.recap and
+                            MyTTS.recap(plugin, "BEFORE_SLEEP", function() resumeReading(plugin, entry) end)) then
                         resumeReading(plugin, entry)
                     end
                 end)
@@ -348,9 +366,8 @@ function SleepRecovery.showEntryActions(plugin, opts)
                 UIManager:close(dialog)
                 doneAck()
                 local from_text = textAtEntry(plugin, entry)
-                if MyTTS and MyTTS.recapRange then
-                    MyTTS.recapRange(plugin, "MISSED", from_text, on_continue)
-                elseif on_continue then
+                if not (MyTTS and MyTTS.recapRange and MyTTS.recapRange(plugin, "MISSED", from_text, on_continue))
+                        and on_continue then
                     pcall(on_continue)
                 end
             end,
@@ -362,7 +379,7 @@ function SleepRecovery.showEntryActions(plugin, opts)
             text = "Выбрать другое время из истории",
             callback = function()
                 UIManager:close(dialog)
-                SleepRecovery.showTrailPicker(plugin, session, on_continue)
+                SleepRecovery.showTrailPicker(plugin, session, on_continue, match)
             end,
         }})
     end
@@ -384,7 +401,8 @@ function SleepRecovery.showEntryActions(plugin, opts)
 end
 
 --- Lets the listener pick any breadcrumb from the recent session manually (works even without a watch).
-function SleepRecovery.showTrailPicker(plugin, session, on_continue)
+--- [match]: the detected sleep the picker was opened from; a place chosen for it settles that sleep.
+function SleepRecovery.showTrailPicker(plugin, session, on_continue, match)
     local UIManager = require("ui/uimanager")
     local ButtonDialog = require("ui/widget/buttondialog")
     local InfoMessage = require("ui/widget/infomessage")
@@ -414,7 +432,7 @@ function SleepRecovery.showTrailPicker(plugin, session, on_continue)
             text = label,
             callback = function()
                 UIManager:close(dialog)
-                SleepRecovery.showEntryActions(plugin, { entry = entry, session = session, on_continue = on_continue })
+                SleepRecovery.showEntryActions(plugin, { entry = entry, match = match, session = session, on_continue = on_continue })
             end,
         }})
     end
@@ -441,14 +459,15 @@ function SleepRecovery.openManual(plugin)
     local MyTTS = plugin._mytts
     local status = nil
     if MyTTS and MyTTS.sleepStatus then
-        local from_ms = (#session > 0) and (session[1].t * 1000) or 0
-        local to_ms = (#session > 0) and (session[#session].t * 1000) or 0
-        status = MyTTS.sleepStatus(true, from_ms, to_ms)
-    end
-    local match = SleepRecovery.findMatch(plugin, session, status)
-    if match and match.entry then
-        SleepRecovery.showEntryActions(plugin, { entry = match.entry, match = match, session = session })
-        return true
+        for i, s in ipairs(SleepRecovery.recentSessions(trail)) do
+            -- Health Connect is read afresh once; the next question only adds the pulse of the earlier session.
+            status = MyTTS.sleepStatus(i == 1, s[1].t * 1000, s[#s].t * 1000) or status
+            local match = SleepRecovery.findMatch(plugin, s, status)
+            if match and match.entry then
+                SleepRecovery.showEntryActions(plugin, { entry = match.entry, match = match, session = s })
+                return true
+            end
+        end
     end
     if #session > 0 then
         if status and not status.watch_connected then
@@ -471,6 +490,13 @@ end
 --- Returns true when a dialog is shown (playback waits for the user's choice), false to proceed immediately.
 function SleepRecovery.checkOnStart(plugin, on_continue)
     if not (plugin and plugin:getSetting("sleep_watch_recovery", true)) then return false end
+    -- The start asked for by the dialog itself: whatever was answered (also «Отмена» in the time picker), reading begins.
+    if plugin._sleep_answered then
+        plugin._sleep_answered = nil
+        return false
+    end
+    -- Started from the headset with the phone put away: a dialog nobody sees would only keep the book silent.
+    if plugin._app_in_background then return false end
     local MyTTS = plugin._mytts
     if not (MyTTS and MyTTS.available and MyTTS.available() and MyTTS.sleepStatus) then return false end
     local trail = loadTrail(plugin)
@@ -494,7 +520,12 @@ function SleepRecovery.checkOnStart(plugin, on_continue)
         entry = match.entry,
         match = match,
         session = session,
-        on_continue = on_continue,
+        on_continue = on_continue and function()
+            plugin._sleep_answered = true
+            local ok, err = pcall(on_continue)
+            plugin._sleep_answered = nil
+            if not ok then logger.warn("SleepRecovery: could not go on reading:", err) end
+        end,
     })
     return true
 end
