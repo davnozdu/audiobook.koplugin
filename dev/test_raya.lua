@@ -31,4 +31,20 @@ local cut = Raya.tail(("жили были "):rep(50), 101)
 eq(#cut <= 101, true, "not longer"); eq(cut:sub(1, 2):byte() >= 208, true, "a whole letter")
 eq(cut:match("^жили") ~= nil or cut:match("^были") ~= nil, true, "a whole word")
 eq(Raya.tail(nil, 10), "", "nothing")
+
+-- Which file an order is for. KOReader opens what it can read; the name of Android 17 it cannot.
+local hidden, good = "/mnt/user/0/emulated/0/Download/Raya/Т.epub", "/storage/emulated/0/Download/Raya/Т.epub"
+local function on17(p) return p == good end
+local function plain(p) return p == good or p == "/storage/emulated/0/b.epub" end
+local function turn(...) local t, p = Raya.turn(...); return t .. (p and " " .. p or "") end
+eq(turn(hidden, "/storage/emulated/0/b.epub", true, on17), "open " .. good, "KOReader has not found it")
+eq(turn(hidden, nil, true, on17), "open " .. good, "from the list of books")
+eq(turn(hidden, "/storage/emulated/0/b.epub", false, on17), "open " .. good, "the last book came up instead")
+eq(turn(hidden, good, false, on17), "take", "the right book is open")
+eq(turn(hidden, good, true, on17), "open " .. good, "the same book once more")
+eq(turn(good, "/storage/emulated/0/b.epub", true, plain), "wait", "KOReader opens it itself")
+eq(turn(good, good, false, plain), "take", "and it is there")
+eq(turn(nil, nil, false, plain), "take", "a file from elsewhere was imported")
+eq(turn(nil, nil, true, plain), "wait", "and is being imported")
+eq(turn(hidden, nil, true, function() return false end), "wait", "no such file")
 print("raya: " .. n .. " checks passed")

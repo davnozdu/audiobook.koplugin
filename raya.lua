@@ -26,9 +26,58 @@ local function androidModule()
     return nil
 end
 
+--- KOReader asks Android where the file of an intent lies and may hear «/mnt/user/0/emulated/0/…» (Android 17), where
+--- no app may look: it then opens nothing and says nothing. The same file under the name that works.
+function Raya.path(raw)
+    return (raw:gsub("^/mnt/user/(%d+)/emulated/", "/storage/emulated/"))
+end
+
+--- What to do with an order for the file [raw] while [open] is on the screen: «take» it, «wait» for KOReader to open
+--- the file, or open it here. [exists] tells whether a path can be read.
+function Raya.turn(raw, open, resumed, exists)
+    if not raw then return resumed and "wait" or "take" end
+    local same = open and raw:match("[^/]+$") == open:match("[^/]+$")
+    if not resumed and same then return "take" end
+    if exists(raw) then return "wait" end
+    local path = Raya.path(raw)
+    if exists(path) then return "open", path end
+    return "wait"
+end
+
+local function isFile(path)
+    local ok, lfs = pcall(require, "libs/libkoreader-lfs")
+    return ok and lfs.attributes(path, "mode") == "file"
+end
+
+--- Where the file of the intent lies, as the system itself names it; nil for a file that is not on the storage.
+local function intentFile(ffi, env, activity, activity_class, intent, intent_class, jstr)
+    local function bad(v)
+        if env[0].ExceptionCheck(env) ~= 0 then env[0].ExceptionClear(env); return true end
+        return v == nil or tonumber(ffi.cast("intptr_t", v)) == 0
+    end
+    local uri = env[0].CallObjectMethod(env, intent, env[0].GetMethodID(env, intent_class, "getData", "()Landroid/net/Uri;"))
+    if bad(uri) then return nil end
+    local resolver = env[0].CallObjectMethod(env, activity,
+        env[0].GetMethodID(env, activity_class, "getContentResolver", "()Landroid/content/ContentResolver;"))
+    if bad(resolver) then return nil end
+    local opened = env[0].CallObjectMethod(env, resolver, env[0].GetMethodID(env, env[0].GetObjectClass(env, resolver),
+        "openFileDescriptor", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;"), uri, jstr("r"))
+    if bad(opened) then return nil end
+    local fd = env[0].CallIntMethod(env, opened, env[0].GetMethodID(env, env[0].GetObjectClass(env, opened), "detachFd", "()I"))
+    if env[0].ExceptionCheck(env) ~= 0 then env[0].ExceptionClear(env); return nil end
+    pcall(ffi.cdef, "long readlink(const char *, char *, unsigned long);")
+    pcall(ffi.cdef, "int close(int);")
+    local buf = ffi.new("char[4096]")
+    local n = tonumber(ffi.C.readlink("/proc/self/fd/" .. tonumber(fd), buf, 4095))
+    ffi.C.close(fd)
+    local path = n > 0 and ffi.string(buf, n) or ""
+    return path:sub(1, 1) == "/" and path or nil
+end
+
 --- The order in the intent KOReader was opened with, or nil. It is removed, so the same book opened later by hand
 --- does not begin to read. [any]: also a request that is not about the file in this intent.
-function Raya.take(any)
+--- [open]: the file on the screen. { open = path }: that file is to be opened first, the order stays for it.
+function Raya.take(any, open)
     local android = androidModule()
     if not android then return nil end
     local ffi = require("ffi")
@@ -36,7 +85,7 @@ function Raya.take(any)
     local ok, err = pcall(function()
         android.jni:context(android.app.activity.vm, function(jni)
             local env = jni.env
-            env[0].PushLocalFrame(env, 32)
+            env[0].PushLocalFrame(env, 64)
             local function jstr(s) return env[0].NewStringUTF(env, s) end
             local activity = android.app.activity.clazz
             local activity_class = env[0].GetObjectClass(env, activity)
@@ -55,15 +104,33 @@ function Raya.take(any)
                     return s
                 end
                 local id = extra("raya_tale")
-                if any and (id and id ~= "" or extra("raya_read")) then
+                local turn, path
+                if id and id ~= "" or extra("raya_read") then
                     -- That is for the book this intent opens, not for the one still on the screen.
+                    turn, path = Raya.turn(intentFile(ffi, env, activity, activity_class, intent, intent_class, jstr), open, any, isFile)
+                    local tried = package.loaded["audiobook_raya_tried"]
+                    if turn == "open" and tried and tried.path == path then
+                        turn = "wait"
+                        -- It did not open the last time: not again at every return to KOReader.
+                        if os.time() - tried.at > 15 then
+                            for _, name in ipairs({ "raya_tale", "raya_read" }) do env[0].CallVoidMethod(env, intent, remove, jstr(name)) end
+                            package.loaded["audiobook_raya_tried"] = nil
+                        end
+                    end
+                end
+                if turn == "open" then
+                    package.loaded["audiobook_raya_tried"] = { path = path, at = os.time() }
+                    order = { open = path }
+                elseif turn == "wait" then
                     order = nil
-                elseif not any and extra("raya_read") == "1" then
+                elseif extra("raya_read") == "1" then
                     order = { read = true, voice = extra("raya_voice") }
                     env[0].CallVoidMethod(env, intent, remove, jstr("raya_read"))
+                    package.loaded["audiobook_raya_tried"] = nil
                 elseif id and id ~= "" then
                     order = { id = id, voice = extra("raya_voice"), begin = extra("raya_begin") == "1" }
                     env[0].CallVoidMethod(env, intent, remove, jstr("raya_tale"))
+                    package.loaded["audiobook_raya_tried"] = nil
                 elseif any then
                     local book, call = extra("raya_book"), extra("raya_call")
                     if book then order = { book = book, voice = extra("raya_voice") } elseif call == "1" then order = { call = true } end

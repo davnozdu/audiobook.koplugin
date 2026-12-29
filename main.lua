@@ -4108,8 +4108,9 @@ function Audiobook:_takeRayaOrder()
         end)
         return
     end
-    local order = RayaBridge.take()
+    local order = RayaBridge.take(false, self.ui and self.ui.document and self.ui.document.file)
     if not order then return end
+    if order.open then return self:_openForRaya(order.open) end
     dlog("raya order", order.id, order.voice, order.begin)
     local function go()
         -- The book has just been laid out; its own place is restored a moment later.
@@ -4136,8 +4137,9 @@ end
 --- «Рая, почитай …» and «Рая, давай обсудим»: with any book open or none.
 function Audiobook:_takeRayaRequest()
     if not (self._init_ok and RayaBridge) or self._closed then return end
-    local order = RayaBridge.take(true)
+    local order = RayaBridge.take(true, self.ui and self.ui.document and self.ui.document.file)
     if not order then return end
+    if order.open then return self:_openForRaya(order.open) end
     dlog("raya request", order.book, order.call)
     self:_allowRaya(function()
         if order.call then
@@ -4172,6 +4174,15 @@ function Audiobook:_readBookForRaya(query, voice)
     -- The new book gets an instance of its own.
     package.loaded["audiobook_raya_read"] = { file = file, voice = voice }
     require("apps/reader/readerui"):showReader(file)
+end
+
+--- The file of her intent, which KOReader itself has not found; the order waits in the intent for the new instance.
+function Audiobook:_openForRaya(path)
+    dlog("raya open", path)
+    UIManager:scheduleIn(0.3, function()
+        if self.ui and self.ui.document and self.stopReadAlong then pcall(function() self:stopReadAlong() end) end
+        require("apps/reader/readerui"):showReader(path)
+    end)
 end
 
 function Audiobook:_rayaMissing()
