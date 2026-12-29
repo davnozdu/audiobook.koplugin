@@ -4096,7 +4096,7 @@ end
 
 -- ── Raya: the voice assistant hands a tale over and gets the talk back (raya.lua) ──
 
-function Audiobook:_takeRayaOrder(taken)
+function Audiobook:_takeRayaOrder()
     if not (self._init_ok and RayaBridge and self.sync_controller) then return end
     local wanted = package.loaded["audiobook_raya_read"]
     package.loaded["audiobook_raya_read"] = nil
@@ -4108,13 +4108,16 @@ function Audiobook:_takeRayaOrder(taken)
         end)
         return
     end
-    local order = taken or RayaBridge.take()
+    local order = RayaBridge.take()
     if not order then return end
     dlog("raya order", order.id, order.voice, order.begin)
     local function go()
         -- The book has just been laid out; its own place is restored a moment later.
         UIManager:scheduleIn(0.8, function()
-            if self.ui and self.ui.document then self:_readForRaya(order) end
+            if not (self.ui and self.ui.document) then return end
+            if order.id then return self:_readForRaya(order) end
+            self.tts_engine.voice_override = order.voice
+            self:startReadAlong()
         end)
     end
     self:_allowRaya(go)
@@ -4135,7 +4138,6 @@ function Audiobook:_takeRayaRequest()
     if not (self._init_ok and RayaBridge) or self._closed then return end
     local order = RayaBridge.take(true)
     if not order then return end
-    if order.id then return self:_takeRayaOrder(order) end
     dlog("raya request", order.book, order.call)
     self:_allowRaya(function()
         if order.call then
