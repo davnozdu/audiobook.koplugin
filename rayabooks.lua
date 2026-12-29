@@ -46,8 +46,13 @@ local function same(a, b)
     if a:match("%d") or b:match("%d") then return false end
     local short = math.min(#a, #b)
     -- Endings differ by the case: «Идиота» is «Идиот», but «дом» is not «домовой».
+    if short == 3 then
+        local long, stem = #a > 3 and a or b, #a > 3 and b or a
+        return long:sub(1, 3) == stem and long:match("^...[aeiou][aeiou]?$") ~= nil -- «Даля» is «Даль», «тома» is «том»
+    end
     if short < 4 or math.abs(#a - #b) > 4 then return false end
-    local need = math.max(4, short - 2)
+    -- An ending of a long word may take four letters here: «земляничную», «zemlyanichnaya».
+    local need = math.max(4, short - (short >= 10 and 4 or 2))
     return a:sub(1, need) == b:sub(1, need)
 end
 
