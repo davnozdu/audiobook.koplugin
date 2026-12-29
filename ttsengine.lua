@@ -203,7 +203,8 @@ end
 
 function TTSEngine:_androidSelectLanguage(atts, text)
     local chunk_lang = self:_androidChunkLanguage(text)
-    local voice_name = self.plugin
+    -- [voice_override]: the voice Raya asked for, for this book only; the chosen one stays in the settings.
+    local voice_name = self.voice_override or self.plugin
         and self.plugin:getSetting("android_tts_voice", "")
         or ""
     if voice_name ~= "" then

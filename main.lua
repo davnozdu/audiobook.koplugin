@@ -33,6 +33,7 @@ end
 local Device, UIManager, InfoMessage, T, Time
 local BtMediaControl, MenuBuilder, Utils, Updater
 local MyTTSBridge -- MyTTS «Умная книга» (mytts.lua)
+local RayaBridge -- «Рая»: reads the tales she opens (raya.lua)
 local SleepRecovery -- Watch / Smart Pause sleep recovery (sleeprecovery.lua)
 local PLUGIN_PATH
 
@@ -111,6 +112,7 @@ function Audiobook:init()
         self._mytts = MyTTSBridge
         SleepRecovery = try_dofile(_utils_dir .. "sleeprecovery.lua")
         self._sleep_recovery = SleepRecovery
+        RayaBridge = try_dofile(_utils_dir .. "raya.lua")
         -- Persistent debug ring for Android/Boox (included in bug reports).
         local DebugLog = try_dofile(_utils_dir .. "debuglog.lua")
         if DebugLog and DebugLog.init then
@@ -3856,7 +3858,7 @@ function Audiobook:_audiobookMiniBarPixelHeight()
     local sc = self.sync_controller
     local bar = sc and sc.playback_bar
     local bar_h = bar and tonumber(bar._mini_height)
-    if bar_h and bar_h > 0 then return bar_h end
+    if bar_h and bar_h > 0 then return bar_h + (tonumber(bar._call_height) or 0) end
     local screen = Device and Device.screen
     if screen then return screen:scaleBySize(44) end
     return 44
@@ -4088,9 +4090,73 @@ function Audiobook:onDocSettingsLoad(config, document)
     dlog("overlay-margin", "docsettings-copt", "needed", needed, "was", copt)
 end
 
+-- ── Raya: the voice assistant hands a tale over and gets the talk back (raya.lua) ──
+
+function Audiobook:_takeRayaOrder()
+    if not (self._init_ok and RayaBridge and self.sync_controller) then return end
+    local order = RayaBridge.take()
+    if not order then return end
+    dlog("raya order", order.id, order.voice, order.begin)
+    local function go()
+        -- The book has just been laid out; its own place is restored a moment later.
+        UIManager:scheduleIn(0.8, function()
+            if self.ui and self.ui.document then self:_readForRaya(order) end
+        end)
+    end
+    if self:getSetting("raya_tales", false) then return go() end
+    UIManager:show(require("ui/widget/confirmbox"):new{
+        text = "«Рая» просит читать вслух книги, которые она открывает, и отдавать ей разговор обратно. Разрешить?",
+        ok_text = "Разрешить",
+        cancel_text = "Нет",
+        ok_callback = function() self:setSetting("raya_tales", true); go() end,
+    })
+end
+
+function Audiobook:_readForRaya(order)
+    local doc = self.ui.document
+    self._raya = order
+    self.tts_engine.voice_override = order.voice
+    local xp, first
+    if self.ui.rolling then
+        local ds = self.ui.doc_settings
+        local ok
+        ok, xp, first = pcall(RayaBridge.start, order, doc, ds and ds:readSetting("raya_place"))
+        if not ok then logger.warn("Raya: no place:", xp); xp = nil end
+        if first then pcall(function() self.ui:handleEvent(require("ui/event"):new("GotoXPointer", xp)) end) end
+    end
+    -- With a place no question about falling asleep comes up: a child listens.
+    self:startReadAlong(nil, nil, xp)
+end
+
+--- [state]: «called» — the button was touched; «ended» — the book is over.
+function Audiobook:callRaya(state)
+    if not (self._raya and MyTTSBridge and self.ui and self.ui.document) then return end
+    local sc, doc = self.sync_controller, self.ui.document
+    local s = state == "called" and sc and sc.current_sentence or nil
+    if state == "called" then self:pauseReadAlong() end
+    local ds = self.ui.doc_settings
+    if ds then
+        if s and s.from then ds:saveSetting("raya_place", s.from) else ds:delSetting("raya_place") end
+    end
+    local text = self.ui.rolling and RayaBridge.heard(doc, s) or ""
+    local sent = MyTTSBridge.send({
+        raya_state = state,
+        raya_tale = self._raya.id,
+        raya_text = MyTTSBridge.jniText(text, RayaBridge.TEXT_BYTES),
+        raya_percent = state == "ended" and 100 or RayaBridge.percent(doc, s or {}),
+    }, { package = RayaBridge.PACKAGE, activity = RayaBridge.ACTIVITY, flags = 0x10000000 })
+    if not sent then UIManager:show(InfoMessage:new{ text = "«Рая» не открылась.", timeout = 4 }) end
+end
+
+--- With the screen off nobody is called: the child sleeps.
+function Audiobook:onReadToTheEnd()
+    if self._raya and not self._app_in_background then self:callRaya("ended") end
+end
+
 --- Pin the overlay mini-bar and restore the last sentence (highlighted,
 --- audio armed, not playing) so Play continues from there.
 function Audiobook:onReaderReady()
+    self:_takeRayaOrder()
     if not self._init_ok or not self.media_sync then return end
     if not self:getSetting("keep_media_overlay_bar", false) then return end
     if not (self.ui and self.ui.rolling and self.ui.document) then return end

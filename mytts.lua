@@ -48,7 +48,9 @@ function MyTTS.available()
 end
 
 --- Starts MyTTS's command activity with string extras; false when it could not be started (MyTTS not installed).
-function MyTTS.send(extras)
+--- [target] = { package, activity, flags }: another program of ours instead of MyTTS (Raya).
+function MyTTS.send(extras, target)
+    target = target or {}
     local android = androidModule()
     if not android then return false end
     local started = false
@@ -66,12 +68,12 @@ function MyTTS.send(extras)
             local put_extra = env[0].GetMethodID(env, intent_class, "putExtra",
                 "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;")
             local add_flags = env[0].GetMethodID(env, intent_class, "addFlags", "(I)Landroid/content/Intent;")
-            env[0].DeleteLocalRef(env, env[0].CallObjectMethod(env, intent, set_class, jstr(MyTTS.PACKAGE), jstr(MyTTS.ACTIVITY)))
+            env[0].DeleteLocalRef(env, env[0].CallObjectMethod(env, intent, set_class, jstr(target.package or MyTTS.PACKAGE), jstr(target.activity or MyTTS.ACTIVITY)))
             for key, value in pairs(extras) do
                 env[0].DeleteLocalRef(env, env[0].CallObjectMethod(env, intent, put_extra, jstr(key), jstr(tostring(value))))
             end
             -- FLAG_ACTIVITY_NO_ANIMATION: the step is invisible.
-            env[0].DeleteLocalRef(env, env[0].CallObjectMethod(env, intent, add_flags, ffi.new("int32_t", 0x00010000)))
+            env[0].DeleteLocalRef(env, env[0].CallObjectMethod(env, intent, add_flags, ffi.new("int32_t", target.flags or 0x00010000)))
             local activity = android.app.activity.clazz
             local activity_class = env[0].GetObjectClass(env, activity)
             local start = env[0].GetMethodID(env, activity_class, "startActivity", "(Landroid/content/Intent;)V")

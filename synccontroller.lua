@@ -249,8 +249,7 @@ function SyncController:_fill()
     if self.state ~= self.STATE.PLAYING or not self.stream then return end
     if self._ended then
         if #self._q == 0 then
-            dlog("read end of book")
-            self:stop()
+            self:_endOfBook()
         end
         return
     end
@@ -320,9 +319,15 @@ function SyncController:_fill()
         dlog("read fill +" .. added, "queued", #self._q, string.format("%.0fs %.1fms", secs, (os.clock() - t0) * 1000))
     end
     if self._ended and #self._q == 0 then
-        dlog("read end of book")
-        self:stop()
+        self:_endOfBook()
     end
+end
+
+function SyncController:_endOfBook()
+    dlog("read end of book")
+    self:stop()
+    local p = self.plugin
+    if p and p.onReadToTheEnd then pcall(p.onReadToTheEnd, p) end
 end
 
 function SyncController:_ensurePoll()
@@ -915,6 +920,8 @@ function SyncController:showPlaybackBar()
         show_progress = not (plugin
             and plugin:getSetting("hide_tts_progress_bar", false)),
         ui_widget = ui,
+        call_label = plugin and plugin._raya and "Позвать Раю" or nil,
+        on_call = function() plugin:callRaya("called") end,
         on_play_pause = function()
             if controller:isPlaying() then
                 controller:pause()

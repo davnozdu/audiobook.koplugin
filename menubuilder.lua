@@ -184,6 +184,12 @@ function MenuBuilder.buildVoiceSettingsMenu(plugin)
         help_text = _("A double press on most headsets. The book pauses, the engine says how long the chapter still lasts, then reading goes on."),
     })
     table.insert(menu, {
+        text = "Сказки для «Раи»",
+        checked_func = function() return plugin:getSetting("raya_tales", false) end,
+        callback = function() plugin:setSetting("raya_tales", not plugin:getSetting("raya_tales", false)) end,
+        help_text = "Голосовой помощник «Рая» открывает книгу, KOReader сразу читает её вслух. Кнопка «Позвать Раю» ставит чтение на паузу и возвращает разговор.",
+    })
+    table.insert(menu, {
         text = _("Return to the page being read after a minute"),
         checked_func = function() return plugin:getSetting("auto_return", true) end,
         callback = function() plugin:setSetting("auto_return", not plugin:getSetting("auto_return", true)) end,

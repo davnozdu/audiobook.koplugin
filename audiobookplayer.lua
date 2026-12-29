@@ -607,6 +607,20 @@ function AudiobookPlayer:setupUI()
     local mini_btn_size = math.min(self._mini_height - 20,  -- keep clear of the mini bar border
         math.floor(self.width / 7.5))
 
+    -- One big button above the bar: the child calls Raya back (only while she has handed the book over).
+    self._call_height, self._call_button = 0, nil
+    if self.call_label then
+        self._call_button = Button:new{
+            text = self.call_label,
+            width = self.width - Screen:scaleBySize(16),
+            text_font_size = 28,
+            padding_v = Screen:scaleBySize(12),
+            background = Blitbuffer.COLOR_WHITE,
+            callback = self.on_call,
+        }
+        self._call_height = self._call_button:getSize().h + Screen:scaleBySize(6)
+    end
+
     self._mini_play_pause = Button:new{
         text = self.is_playing and "⏸" or "▶",
         width = mini_btn_size,
@@ -1933,6 +1947,17 @@ function AudiobookPlayer:handleEvent(event)
         return self:onSetDimensions(size)
     end
 
+    if self._call_button and self._minimized then
+        local ges = event.args and event.args[1]
+        if type(ges) == "table" and ges.ges == "tap" and ges.pos then
+            local bottom = self:_miniBarY()
+            if ges.pos.y >= bottom - self._call_height and ges.pos.y < bottom then
+                self.on_call()
+                return true
+            end
+        end
+    end
+
     -- Suppressed (TTS paused_only mode while playing): the bar renders
     -- nothing, so it must never dispatch taps to invisible buttons.  Mirror
     -- PlaybackBar's suppressed behavior: any tap is a tap-to-pause, every
@@ -2388,7 +2413,11 @@ function AudiobookPlayer:_isOverlayActive()
 end
 
 function AudiobookPlayer:paintTo(bb, x, y)
-    if not self.visible or self.suppressed then return end
+    if not self.visible then return end
+    if self._call_button and self._minimized then
+        self._call_button:paintTo(bb, (x or 0) + Screen:scaleBySize(8), (y or 0) + self:_miniBarY() - self._call_height)
+    end
+    if self.suppressed then return end
     if self._minimized then
         -- Draw only the mini player bar at bottom (optionally above status bar).
         -- UIManager's window.y for this widget is always 0 (set when first shown),
