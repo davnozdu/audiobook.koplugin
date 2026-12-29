@@ -5,7 +5,10 @@ she names, and gives the talk back when «Позвать Раю» is touched or 
 
 Extras of the order:  raya_tale — her id of the tale; raya_voice — the engine's voice for this reading;
 raya_begin — «1»: from the first page.
-Extras of the answer: raya_state — called / ended; raya_tale; raya_text — what was read last; raya_percent.
+Other requests come while any book, or none, is open:  raya_book — the name of a book to find and read («»: go on with
+the last one); raya_call — «1»: the user wants to talk about what is being read.
+Extras of the answer: raya_state — called / ended / missing (no such book); raya_tale («» for a book she has not
+opened); raya_title; raya_text — what was read last; raya_percent.
 Nothing is sent otherwise. Off until the first order is allowed (setting «raya_tales»).
 --]]
 
@@ -23,8 +26,8 @@ local function androidModule()
 end
 
 --- The order in the intent KOReader was opened with, or nil. It is removed, so the same book opened later by hand
---- does not begin to read.
-function Raya.take()
+--- does not begin to read. [any]: also a request that is not about the file in this intent.
+function Raya.take(any)
     local android = androidModule()
     if not android then return nil end
     local ffi = require("ffi")
@@ -54,6 +57,13 @@ function Raya.take()
                 if id and id ~= "" then
                     order = { id = id, voice = extra("raya_voice"), begin = extra("raya_begin") == "1" }
                     env[0].CallVoidMethod(env, intent, remove, jstr("raya_tale"))
+                elseif any then
+                    local book, call = extra("raya_book"), extra("raya_call")
+                    if book then order = { book = book } elseif call == "1" then order = { call = true } end
+                    if order then
+                        env[0].CallVoidMethod(env, intent, remove, jstr("raya_book"))
+                        env[0].CallVoidMethod(env, intent, remove, jstr("raya_call"))
+                    end
                 end
             end
             if env[0].ExceptionCheck(env) ~= 0 then env[0].ExceptionClear(env) end

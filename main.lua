@@ -113,6 +113,7 @@ function Audiobook:init()
         SleepRecovery = try_dofile(_utils_dir .. "sleeprecovery.lua")
         self._sleep_recovery = SleepRecovery
         RayaBridge = try_dofile(_utils_dir .. "raya.lua")
+        self._raya_books = try_dofile(_utils_dir .. "rayabooks.lua")
         -- Persistent debug ring for Android/Boox (included in bug reports).
         local DebugLog = try_dofile(_utils_dir .. "debuglog.lua")
         if DebugLog and DebugLog.init then
@@ -159,6 +160,8 @@ function Audiobook:init()
     -- Забрать медиакнопки сразу при открытии книги: иначе нажатие «играть» на наушниках уходит в чужую
     -- сессию (например, в подкаст-плеер), которая последней была активной.
     UIManager:scheduleIn(0, function() pcall(function() self:_claimMediaButtons() end) end)
+    -- KOReader may have been started by «Рая» with a request.
+    UIManager:scheduleIn(1.2, function() pcall(function() self:_takeRayaRequest() end) end)
 
     -- If the user chose "Play aligned/enriched audiobook" from the browser,
     -- the FileManager plugin instance stored a pending request before ReaderUI
@@ -3833,6 +3836,7 @@ end
 function Audiobook:onResume()
     if not self._init_ok then return end
     dlog("app resume", self.media_sync and self.media_sync.state, "browsing_away", self._readaloud_browsing_away)
+    self:_takeRayaRequest()
     if not self._app_in_background then return end
     self._app_in_background = nil
     -- Highlights are not painted in the background: paint the sentence being read now.
@@ -4092,9 +4096,17 @@ end
 
 -- ── Raya: the voice assistant hands a tale over and gets the talk back (raya.lua) ──
 
-function Audiobook:_takeRayaOrder()
+function Audiobook:_takeRayaOrder(taken)
     if not (self._init_ok and RayaBridge and self.sync_controller) then return end
-    local order = RayaBridge.take()
+    local wanted = package.loaded["audiobook_raya_read"]
+    package.loaded["audiobook_raya_read"] = nil
+    if wanted and self.ui and self.ui.document and wanted:match("[^/]+$") == (self.ui.document.file or ""):match("[^/]+$") then
+        UIManager:scheduleIn(0.8, function()
+            if self.ui and self.ui.document then self:startReadAlong() end
+        end)
+        return
+    end
+    local order = taken or RayaBridge.take()
     if not order then return end
     dlog("raya order", order.id, order.voice, order.begin)
     local function go()
@@ -4103,13 +4115,60 @@ function Audiobook:_takeRayaOrder()
             if self.ui and self.ui.document then self:_readForRaya(order) end
         end)
     end
+    self:_allowRaya(go)
+end
+
+function Audiobook:_allowRaya(go)
     if self:getSetting("raya_tales", false) then return go() end
     UIManager:show(require("ui/widget/confirmbox"):new{
-        text = "«Рая» просит читать вслух книги, которые она открывает, и отдавать ей разговор обратно. Разрешить?",
+        text = "«Рая» просит открывать и читать вслух книги по вашей просьбе. Когда вы зовёте её поговорить о книге, она получает последние прочитанные страницы и отправляет их выбранному в ней ИИ. Разрешить?",
         ok_text = "Разрешить",
         cancel_text = "Нет",
         ok_callback = function() self:setSetting("raya_tales", true); go() end,
     })
+end
+
+--- «Рая, почитай …» and «Рая, давай обсудим»: with any book open or none.
+function Audiobook:_takeRayaRequest()
+    if not (self._init_ok and RayaBridge) or self._closed then return end
+    local order = RayaBridge.take(true)
+    if not order then return end
+    if order.id then return self:_takeRayaOrder(order) end
+    dlog("raya request", order.book, order.call)
+    self:_allowRaya(function()
+        if order.call then
+            if self.ui and self.ui.document then self:callRaya("called") else self:_rayaMissing() end
+        else
+            self:_readBookForRaya(order.book)
+        end
+    end)
+end
+
+function Audiobook:_readBookForRaya(query)
+    local open = self.ui and self.ui.document and (self.ui.document.file_path or self.ui.document.file)
+    local function go_on()
+        if (self.media_sync and self.media_sync:isPlaying()) or (self.sync_controller and self.sync_controller:isPlaying()) then return end
+        self:onAudiobookToggle()
+    end
+    if query == "" and open then return go_on() end
+    local file
+    local ok, err = pcall(function()
+        local list = self._raya_books.list()
+        local found = query == "" and list[1] or query ~= "" and self._raya_books.pick(query, list)
+        file = found and found.file
+    end)
+    if not ok then logger.warn("Raya: books:", err) end
+    if not file then return self:_rayaMissing() end
+    if file == open then return go_on() end
+    if open and self.stopReadAlong then pcall(function() self:stopReadAlong() end) end
+    -- The new book gets an instance of its own.
+    package.loaded["audiobook_raya_read"] = file
+    require("apps/reader/readerui"):showReader(file)
+end
+
+function Audiobook:_rayaMissing()
+    MyTTSBridge.send({ raya_state = "missing", raya_tale = "" },
+        { package = RayaBridge.PACKAGE, activity = RayaBridge.ACTIVITY, flags = 0x10000000 })
 end
 
 function Audiobook:_readForRaya(order)
@@ -4130,18 +4189,29 @@ end
 
 --- [state]: «called» — the button was touched; «ended» — the book is over.
 function Audiobook:callRaya(state)
-    if not (self._raya and MyTTSBridge and self.ui and self.ui.document) then return end
+    if not (MyTTSBridge and RayaBridge and self.ui and self.ui.document) then return end
     local sc, doc = self.sync_controller, self.ui.document
     local s = state == "called" and sc and sc.current_sentence or nil
     if state == "called" then self:pauseReadAlong() end
     local ds = self.ui.doc_settings
-    if ds then
+    if ds and self._raya then
         if s and s.from then ds:saveSetting("raya_place", s.from) else ds:delSetting("raya_place") end
     end
-    local text = self.ui.rolling and RayaBridge.heard(doc, s) or ""
+    -- Nothing is being read aloud: the talk is about the page on the screen, and not a word beyond it.
+    if state == "called" and not s and self.ui.rolling then
+        pcall(function()
+            local page = doc:getCurrentPage()
+            local last = page >= doc:getPageCount()
+            s = { xp0 = doc:getPageXPointer(page), xp1 = doc:getPageXPointer(last and page or page + 1) }
+        end)
+    end
+    local text = self.ui.rolling and (s or state == "ended") and RayaBridge.heard(doc, s) or ""
+    local title
+    pcall(function() title = self.ui.doc_props and (self.ui.doc_props.display_title or self.ui.doc_props.title) or doc:getProps().title end)
     local sent = MyTTSBridge.send({
         raya_state = state,
-        raya_tale = self._raya.id,
+        raya_tale = self._raya and self._raya.id or "",
+        raya_title = MyTTSBridge.jniText(title or "", 300),
         raya_text = MyTTSBridge.jniText(text, RayaBridge.TEXT_BYTES),
         raya_percent = state == "ended" and 100 or RayaBridge.percent(doc, s or {}),
     }, { package = RayaBridge.PACKAGE, activity = RayaBridge.ACTIVITY, flags = 0x10000000 })
@@ -4208,6 +4278,7 @@ end
 -- without CloseDocument firing first, force-stop everything.
 function Audiobook:onCloseWidget()
     logger.warn("Audiobook: onCloseWidget event received")
+    self._closed = true
     if self._auto_return_fn then UIManager:unschedule(self._auto_return_fn); self._auto_return_fn = nil end
     self:stopReadAlong({ drop_chrome = true })
     if SleepRecovery then pcall(SleepRecovery.resetBookCache, self) end

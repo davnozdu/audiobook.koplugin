@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y luajit
-          for t in dev/test_docstream.lua dev/test_reader.lua dev/test_raya.lua dev/lua_semantics_check.lua; do luajit "$t"; done
+          for t in dev/test_docstream.lua dev/test_reader.lua dev/test_raya.lua dev/test_rayabooks.lua dev/lua_semantics_check.lua; do luajit "$t"; done
 
       - name: Set up JDK
         uses: actions/setup-java@v4
