@@ -192,9 +192,9 @@ function MenuBuilder.buildVoiceSettingsMenu(plugin)
     table.insert(menu, {
         text = "Кнопка «Позвать Раю» в любой книге",
         enabled_func = function() return plugin:getSetting("raya_tales", false) end,
-        checked_func = function() return plugin:getSetting("raya_button", false) end,
-        callback = function() plugin:setSetting("raya_button", not plugin:getSetting("raya_button", false)) end,
-        help_text = "Крупная кнопка над панелью чтения. У сказок, которые открыла «Рая», она есть всегда. Действует со следующего начала чтения.",
+        checked_func = function() return plugin:getSetting("raya_button", true) end,
+        callback = function() plugin:setSetting("raya_button", not plugin:getSetting("raya_button", true)) end,
+        help_text = "Крупная кнопка над панелью чтения: пауза и разговор о книге. У книг, которые открыла сама «Рая» из своего списка, она есть всегда. Действует со следующего начала чтения.",
     })
     table.insert(menu, {
         text = _("Return to the page being read after a minute"),

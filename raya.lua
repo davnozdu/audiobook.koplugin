@@ -6,7 +6,7 @@ she names, and gives the talk back when «Позвать Раю» is touched or 
 Extras of the order:  raya_tale — her id of the tale; raya_voice — the engine's voice for this reading;
 raya_begin — «1»: from the first page.
 Other requests come while any book, or none, is open:  raya_book — the name of a book to find and read («»: go on with
-the last one); raya_call — «1»: the user wants to talk about what is being read.
+the last one), with raya_voice or without; raya_call — «1»: the user wants to talk about what is being read.
 Extras of the answer: raya_state — called / ended / missing (no such book); raya_tale («» for a book she has not
 opened); raya_title; raya_text — what was read last; raya_percent.
 Nothing is sent otherwise. Off until the first order is allowed (setting «raya_tales»).
@@ -59,7 +59,7 @@ function Raya.take(any)
                     env[0].CallVoidMethod(env, intent, remove, jstr("raya_tale"))
                 elseif any then
                     local book, call = extra("raya_book"), extra("raya_call")
-                    if book then order = { book = book } elseif call == "1" then order = { call = true } end
+                    if book then order = { book = book, voice = extra("raya_voice") } elseif call == "1" then order = { call = true } end
                     if order then
                         env[0].CallVoidMethod(env, intent, remove, jstr("raya_book"))
                         env[0].CallVoidMethod(env, intent, remove, jstr("raya_call"))
@@ -71,7 +71,8 @@ function Raya.take(any)
         end)
     end)
     if not ok then require("logger").warn("Raya: no order read:", err) end
-    if order and order.voice == "" then order.voice = nil end
+    -- With a book by its name an empty voice means «the usual one», none at all «as it is now».
+    if order and order.id and order.voice == "" then order.voice = nil end
     return order
 end
 

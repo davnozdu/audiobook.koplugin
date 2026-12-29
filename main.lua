@@ -4100,9 +4100,11 @@ function Audiobook:_takeRayaOrder(taken)
     if not (self._init_ok and RayaBridge and self.sync_controller) then return end
     local wanted = package.loaded["audiobook_raya_read"]
     package.loaded["audiobook_raya_read"] = nil
-    if wanted and self.ui and self.ui.document and wanted:match("[^/]+$") == (self.ui.document.file or ""):match("[^/]+$") then
+    if wanted and self.ui and self.ui.document and wanted.file:match("[^/]+$") == (self.ui.document.file or ""):match("[^/]+$") then
         UIManager:scheduleIn(0.8, function()
-            if self.ui and self.ui.document then self:startReadAlong() end
+            if not (self.ui and self.ui.document) then return end
+            if wanted.voice and wanted.voice ~= "" then self.tts_engine.voice_override = wanted.voice end
+            self:startReadAlong()
         end)
         return
     end
@@ -4139,14 +4141,18 @@ function Audiobook:_takeRayaRequest()
         if order.call then
             if self.ui and self.ui.document then self:callRaya("called") else self:_rayaMissing() end
         else
-            self:_readBookForRaya(order.book)
+            self:_readBookForRaya(order.book, order.voice)
         end
     end)
 end
 
-function Audiobook:_readBookForRaya(query)
+function Audiobook:_readBookForRaya(query, voice)
     local open = self.ui and self.ui.document and (self.ui.document.file_path or self.ui.document.file)
+    local function dress(engine)
+        if voice and engine then engine.voice_override = voice ~= "" and voice or nil end
+    end
     local function go_on()
+        dress(self.tts_engine)
         if (self.media_sync and self.media_sync:isPlaying()) or (self.sync_controller and self.sync_controller:isPlaying()) then return end
         self:onAudiobookToggle()
     end
@@ -4162,7 +4168,7 @@ function Audiobook:_readBookForRaya(query)
     if file == open then return go_on() end
     if open and self.stopReadAlong then pcall(function() self:stopReadAlong() end) end
     -- The new book gets an instance of its own.
-    package.loaded["audiobook_raya_read"] = file
+    package.loaded["audiobook_raya_read"] = { file = file, voice = voice }
     require("apps/reader/readerui"):showReader(file)
 end
 

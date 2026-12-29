@@ -920,7 +920,7 @@ function SyncController:showPlaybackBar()
         show_progress = not (plugin
             and plugin:getSetting("hide_tts_progress_bar", false)),
         ui_widget = ui,
-        call_label = plugin and (plugin._raya or plugin:getSetting("raya_button", false)) and "Позвать Раю" or nil,
+        call_label = plugin and (plugin._raya or (plugin:getSetting("raya_tales", false) and plugin:getSetting("raya_button", true))) and "Позвать Раю" or nil,
         on_call = function() plugin:callRaya("called") end,
         on_play_pause = function()
             if controller:isPlaying() then
