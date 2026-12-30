@@ -160,8 +160,13 @@ end
 
 --- Where to begin: { xp, page_one }. The kept place counts only while its page is still the one the book opened on
 --- (somebody may have read on or turned the pages since).
-function Raya.start(order, doc, kept)
+--- [remembered]: the place Skaz knows; used when KOReader sees this file for the first time.
+function Raya.start(order, doc, kept, remembered)
     if order.begin then return doc:getPageXPointer(1), true end
+    if remembered and doc:getCurrentPage() == 1 then
+        local ok, page = pcall(doc.getPageFromXPointer, doc, remembered)
+        if ok and type(page) == "number" and page >= 1 then return remembered, true end
+    end
     if kept then
         local ok, page = pcall(doc.getPageFromXPointer, doc, kept)
         if ok and page == doc:getCurrentPage() then return kept end

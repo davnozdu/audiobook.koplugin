@@ -21,6 +21,13 @@ eq(Raya.start({}, doc, "44"), "21", "somebody has turned the pages")
 local xp, first = Raya.start({ begin = true }, doc, "27")
 eq(xp, "1", "from the beginning"); eq(first, true, "the page is turned back")
 
+eq(Raya.start({}, doc, nil, "57"), "21", "KOReader's own page is stronger than the place of Skaz")
+doc.page = 1
+local far, turned = Raya.start({}, doc, nil, "57")
+eq(far, "57", "a new copy goes on where Skaz remembers"); eq(turned, true, "and the page is turned")
+eq(Raya.start({ begin = true }, doc, nil, "57"), "1", "asked from the beginning"); eq(Raya.start({}, doc, nil, "мусор"), "1", "a broken place")
+doc.page = 3
+
 local s = { xp0 = "85", xp1 = "88" }
 local heard = Raya.heard(doc, s)
 eq(heard:sub(1, #"слово21 "), "слово21 ", "some pages back")

@@ -2953,6 +2953,7 @@ function Audiobook:stopReadAlong(opts)
     opts = opts or {}
     if not self._init_ok then return end
     logger.warn("Audiobook: stopReadAlong() called")
+    self:_keepRayaPlace("paused")
     self:_volumeKeysToSystem(false)
     self:_noteListened()
     -- Save media playback position before stopping
@@ -3055,6 +3056,7 @@ end
 
 --- Publish "paused" to the BT/MediaSession layer.
 function Audiobook:notifyAudioPaused()
+    self:_keepRayaPlace("paused")
     if not BtMediaControl then return end
     pcall(function() BtMediaControl.sendPlaybackStatus("paused") end)
 end
@@ -4104,6 +4106,7 @@ function Audiobook:_takeRayaOrder()
         UIManager:scheduleIn(0.8, function()
             if not (self.ui and self.ui.document) then return end
             if wanted.voice and wanted.voice ~= "" then self.tts_engine.voice_override = wanted.voice end
+            self._raya_asked = { voice = wanted.voice }
             self:startReadAlong()
         end)
         return
@@ -4118,6 +4121,7 @@ function Audiobook:_takeRayaOrder()
             if not (self.ui and self.ui.document) then return end
             if order.id then return self:_readForRaya(order) end
             self.tts_engine.voice_override = order.voice
+            self._raya_asked = order
             self:startReadAlong()
         end)
     end
@@ -4157,6 +4161,7 @@ function Audiobook:_readBookForRaya(query, voice)
     end
     local function go_on()
         dress(self.tts_engine)
+        self._raya_asked = { voice = voice }
         if (self.media_sync and self.media_sync:isPlaying()) or (self.sync_controller and self.sync_controller:isPlaying()) then return end
         self:onAudiobookToggle()
     end
@@ -4198,12 +4203,47 @@ function Audiobook:_readForRaya(order)
     if self.ui.rolling then
         local ds = self.ui.doc_settings
         local ok
-        ok, xp, first = pcall(RayaBridge.start, order, doc, ds and ds:readSetting("raya_place"))
+        local kept = ds and ds:readSetting("raya_place")
+        ok, xp, first = pcall(RayaBridge.start, order, doc, kept, not kept and self:_skazPlace(order) or nil)
         if not ok then logger.warn("Raya: no place:", xp); xp = nil end
         if first then pcall(function() self.ui:handleEvent(require("ui/event"):new("GotoXPointer", xp)) end) end
     end
     -- With a place no question about falling asleep comes up: a child listens.
     self:startReadAlong(nil, nil, xp)
+end
+
+--- Skaz keeps where the tales and books asked for by «Рая» were left, for her and for other programs. Books opened by
+--- hand are not told. Only on a pause, a stop and at the end; the same place is not sent twice.
+function Audiobook:_keepRayaPlace(state)
+    local order = self._raya or self._raya_asked
+    if not (order and MyTTSBridge and RayaBridge and self.ui and self.ui.document and self.ui.rolling) then return end
+    pcall(function()
+        local doc, sc = self.ui.document, self.sync_controller
+        local s = state ~= "ended" and sc and sc.current_sentence or nil
+        if state ~= "ended" and not (s and s.xp0) then return end
+        local place = s and (s.from or s.xp0) or ""
+        if self._raya_kept == state .. place then return end
+        self._raya_kept = state .. place
+        local props = self.ui.doc_props or doc:getProps() or {}
+        MyTTSBridge.call("reading_save", require("json").encode({
+            id = order.id or "", file = doc.file or "", voice = order.voice or "", place = place, state = state,
+            title = MyTTSBridge.jniText(props.display_title or props.title or "", 300),
+            author = MyTTSBridge.jniText(props.authors or "", 200),
+            percent = state == "ended" and 100 or RayaBridge.percent(doc, s),
+            text = MyTTSBridge.jniText(RayaBridge.heard(doc, s), 3000),
+        }))
+    end)
+end
+
+function Audiobook:_skazPlace(order)
+    local place
+    pcall(function()
+        local json = require("json")
+        local kept = MyTTSBridge.call("reading", json.encode({ id = order.id or "" }))
+        local o = kept and kept.json and kept.json ~= "" and json.decode(kept.json)
+        if o and o.id == order.id and o.state ~= "ended" and type(o.place) == "string" and o.place ~= "" then place = o.place end
+    end)
+    return place
 end
 
 --- [state]: «called» — the button was touched; «ended» — the book is over.
@@ -4239,6 +4279,7 @@ end
 
 --- With the screen off nobody is called: the child sleeps.
 function Audiobook:onReadToTheEnd()
+    self:_keepRayaPlace("ended")
     if self._raya and not self._app_in_background then self:callRaya("ended") end
 end
 
